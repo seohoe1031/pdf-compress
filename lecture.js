@@ -147,7 +147,11 @@ const pp = (n) => String(n).padStart(2, '0');
 export function lectureName(S, start, end) {
   const day = S.filter((s) => s.date === start.date && s.idx >= start.idx && s.idx <= (end || start).idx).sort((a, b) => a.idx - b.idx);
   const p1 = Math.min(...day.map((s) => s.p1)), p2 = Math.max(...day.map((s) => s.p2));
-  const titles = [...new Set(day.map((s) => safe(s.title)))].join(', ');
+  // 「양극성 관련장애1, 양극성 관련장애2」 처럼 번호만 다른 같은 수업은 번호 빼고 한 번만
+  const uniq = [...new Set(day.map((s) => safe(s.title)))];
+  const stem = (t) => t.replace(/\s*(\d+|I{1,3}|Ⅰ|Ⅱ|Ⅲ)$/, '');
+  const count = {}; uniq.forEach((t) => { count[stem(t)] = (count[stem(t)] || 0) + 1; });
+  const titles = [...new Set(uniq.map((t) => (count[stem(t)] > 1 ? stem(t) : t)))].join(', ');
   const profs = [...new Set(day.flatMap((s) => s.prof.split(/\s*[/,]\s*/)).map((p) => p.trim()).filter(Boolean))].join(', ');
   return `${start.date.slice(5, 7)}${start.date.slice(8, 10)}_${pp(p1)}${p2 !== p1 ? '-' + pp(p2) : ''}_${titles}${profs ? '_' + safe(profs) : ''}`;
 }
