@@ -1,10 +1,11 @@
 // PDF 압축 — 화면 쪽 로직 (파일 목록, 워커 관리, 다운로드/ZIP/공유)
+import { loadTimetable, guess, lectureName, datesForPicker, periodLabel } from './lecture.js';
 
 const $ = (s) => document.querySelector(s);
 const drop = $('#drop'), picker = $('#picker'), list = $('#list');
 const startBtn = $('#start'), stopBtn = $('#stop'), clearBtn = $('#clear');
 const statusEl = $('#status'), summary = $('#summary'), sumText = $('#sumText');
-const zipBtn = $('#zipAll'), shareAllBtn = $('#shareAll'), keepName = $('#keepName');
+const zipBtn = $('#zipAll'), shareAllBtn = $('#shareAll'), keepName = $('#keepName'), lecDefault = $('#lecDefault');
 
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -46,6 +47,7 @@ const KIND_LABEL = { hwp: '한글', image: '사진' };
 const presetLabel = { extreme: '강하게', recommended: '권장', low: '약하게' };
 
 function outName(item) {
+  if (item.lec && item.lecName) return `${item.lecName}.pdf`;   // 수업자료: 시간표 이름 그대로 (뒤에 _압축 안 붙임)
   const base = item.kind === 'pdf' ? nfc(item.name).replace(/\.pdf$/i, '') : nfc(item.name).replace(/\.[^.]+$/, '');
   return keepName.checked ? `${base}.pdf` : `${base}_압축.pdf`;
 }
@@ -65,10 +67,12 @@ function addFiles(files) {
     if (!kind) { if (/\.(docx?|pptx?|xlsx?|odt|odp|ods|rtf|key|pages|numbers)$/i.test(f.name)) office++; else skipped++; continue; }
     if (items.some((it) => it.file.name === f.name && it.size === f.size && it.file.lastModified === f.lastModified)) continue;
     const item = { id: nextId++, file: f, kind, name: nfc(f.name), size: f.size, status: 'pending', page: 0, total: 0,
-      pdf: null, pdfPages: 0, out: null, outSize: 0, crc: 0, warn: false, error: '', preset: '', el: null };
+      pdf: null, pdfPages: 0, out: null, outSize: 0, crc: 0, warn: false, error: '', preset: '', el: null,
+      lec: false, lecStart: '', lecEnd: '', lecName: '' };
     item.el = renderRow(item);
     list.appendChild(item.el);
     items.push(item);
+    if (lecDefault.checked) setLecture(item, true);
     added++;
   }
   const notes = [];
@@ -126,11 +130,75 @@ function renderRow(item) {
       <button class="x" title="목록에서 빼기" aria-label="목록에서 빼기">×</button>
     </div>
     <div class="meta"></div>
+    <div class="lec">
+      <label class="lec-chk"><input type="checkbox"> 수업자료</label>
+      <span class="lec-pick" hidden>
+        <select class="lec-a" aria-label="어느 수업 자료인지"></select>
+        <select class="lec-b" aria-label="몇 교시까지"></select>
+      </span>
+      <div class="lec-out" hidden></div>
+    </div>
     <div class="track"><i></i></div>`;
   li.querySelector('.name').textContent = item.name;
   li.querySelector('.name').title = item.name;
   li.querySelector('.x').addEventListener('click', () => removeItem(item));
+  const chk = li.querySelector('.lec-chk input');
+  chk.addEventListener('change', () => setLecture(item, chk.checked));
+  li.querySelector('.lec-a').addEventListener('change', (e) => { item.lecStart = e.target.value; item.lecEnd = e.target.value; showLecture(item); });
+  li.querySelector('.lec-b').addEventListener('change', (e) => { item.lecEnd = e.target.value; showLecture(item); });
   return li;
+}
+
+// ---------- 수업자료 → 시간표 이름 ----------
+let TT = null;   // 시간표 수업 목록
+const byKey = (k) => TT && TT.find((s) => s.key === k);
+async function setLecture(item, on) {
+  item.lec = on;
+  item.el.querySelector('.lec-chk input').checked = on;
+  item.el.classList.toggle('is-lec', on);
+  if (on && !TT) {
+    showLecture(item, '시간표 불러오는 중…');
+    try { TT = await loadTimetable(); }
+    catch { item.lec = false; item.el.querySelector('.lec-chk input').checked = false; item.el.classList.remove('is-lec'); showLecture(item, '시간표를 불러오지 못했어요. 인터넷 연결을 확인하고 다시 체크해 주세요.', true); return; }
+  }
+  if (on && !item.lecStart) {
+    const g = guess(TT, item.name, item.file.lastModified);
+    if (g) { item.lecStart = g.start.key; item.lecEnd = g.end.key; }
+  }
+  showLecture(item);
+}
+function fillPicker(item) {
+  const a = item.el.querySelector('.lec-a'), b = item.el.querySelector('.lec-b');
+  if (!a.options.length) {
+    const opts = ['<option value="">어느 수업인지 골라 주세요</option>'];
+    for (const { date, sessions } of datesForPicker(TT)) {
+      const w = sessions[0].w ? ` (${sessions[0].w})` : '';
+      opts.push(`<optgroup label="${+date.slice(5, 7)}/${+date.slice(8, 10)}${w}">` +
+        sessions.map((s) => `<option value="${s.key}">${periodLabel(s)} ${escapeHtml(s.title)}${s.prof ? ' · ' + escapeHtml(s.prof) : ''}</option>`).join('') + '</optgroup>');
+    }
+    a.innerHTML = opts.join('');
+  }
+  a.value = item.lecStart || '';
+  const st = byKey(item.lecStart);
+  const rest = st ? TT.filter((s) => s.date === st.date && s.idx >= st.idx).sort((x, y) => x.idx - y.idx) : [];
+  b.innerHTML = rest.map((s, i) => `<option value="${s.key}">${i ? `~ ${s.p2}교시까지 (${escapeHtml(s.title)})` : '이 수업만'}</option>`).join('');
+  b.hidden = rest.length < 2;
+  if (st) b.value = byKey(item.lecEnd) && rest.some((s) => s.key === item.lecEnd) ? item.lecEnd : st.key;
+  item.lecEnd = st ? b.value : '';
+}
+function showLecture(item, msg, isErr) {
+  const pick = item.el.querySelector('.lec-pick'), out = item.el.querySelector('.lec-out');
+  pick.hidden = !(item.lec && TT);
+  out.hidden = !(item.lec || msg);
+  out.classList.toggle('err', !!isErr);
+  item.lecName = '';
+  if (msg) out.textContent = msg;
+  else if (item.lec && TT) {
+    fillPicker(item);
+    const st = byKey(item.lecStart);
+    if (st) { item.lecName = lectureName(TT, st, byKey(item.lecEnd) || st); out.innerHTML = `저장 이름: <b></b>`; out.querySelector('b').textContent = item.lecName + '.pdf'; }
+    else out.textContent = '파일 이름으로 수업을 찾지 못했어요. 위에서 골라 주세요.';
+  }
 }
 
 function updateRow(item) {
@@ -471,6 +539,12 @@ zipBtn.addEventListener('click', () => {
 });
 
 keepName.addEventListener('change', () => items.forEach(updateRow));
+// 「모두 수업자료」: 지금 목록 전부 + 앞으로 넣는 파일
+try { lecDefault.checked = localStorage.getItem('pdfc.lecDefault') === '1'; } catch { /* */ }
+lecDefault.addEventListener('change', () => {
+  try { localStorage.setItem('pdfc.lecDefault', lecDefault.checked ? '1' : '0'); } catch { /* */ }
+  items.forEach((it) => setLecture(it, lecDefault.checked));
+});
 
 // 구형 브라우저 안내
 if (!('Worker' in window) || !('WebAssembly' in window)) {
